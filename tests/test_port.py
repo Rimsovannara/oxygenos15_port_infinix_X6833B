@@ -37,15 +37,16 @@ class OxygenOS15PortTests(unittest.TestCase):
         stats: dict = {}
         merged = port.merge_oplus_my_partitions(self.work, stats)
         self.assertEqual(merged, ["my_product"])
-        self.assertTrue((self.work / "system" / "system" / "my_product" / "etc" / "feature.xml").exists())
-        self.assertTrue((self.work / "system" / "my_product").is_symlink())
+        self.assertTrue((self.work / "system" / "my_product" / "etc" / "feature.xml").exists())
+        self.assertTrue((self.work / "system" / "my_product").is_dir())
+        self.assertFalse((self.work / "system" / "my_product").is_symlink())
         prod_txt = (self.work / "product" / "etc" / "build.prop").read_text(encoding="utf-8")
         self.assertIn("ro.oplus.display.rc=1", prod_txt)
         self.assertNotIn("ro.product.name=CPH2605", prod_txt)
 
         extra_fs, extra_fc = port.load_oplus_my_metadata(self.work, merged)
-        self.assertEqual(extra_fs["system/my_product/etc/feature.xml"], "0 0 0644")
-        self.assertEqual(extra_fc["system/my_product/etc/feature.xml"], "u:object_r:my_product_file:s0")
+        self.assertEqual(extra_fs["my_product/etc/feature.xml"], "0 0 0644")
+        self.assertEqual(extra_fc["my_product/etc/feature.xml"], "u:object_r:my_product_file:s0")
 
     def test_props_and_rc(self) -> None:
         stats: dict = {}

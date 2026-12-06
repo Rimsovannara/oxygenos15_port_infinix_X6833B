@@ -171,9 +171,13 @@ def apply_debloat(work_dir: Path, debloat_file: Path, stats: dict) -> None:
 
 
 def merge_oplus_my_partitions(work_dir: Path, stats: dict) -> list[str]:
-    """Merge OPlus my_* partitions into system/system/my_* with root /my_* -> /system/my_* symlinks."""
+    """Merge OPlus my_* partitions directly into system/my_* (real root /my_* directories).
+
+    Must be real directories at /my_* (NOT symlinks to /system/my_*) because Zygote's
+    FileDescriptorInfo::CreateFromFd resolves /proc/self/fd/* symlinks and allowlists
+    /my_bigball/overlay, /my_product/overlay, etc. — rejecting /system/my_bigball/overlay!
+    """
     sys_root = work_dir / "system"
-    sys_inner = sys_root / "system"
     prod_prop = work_dir / "product" / "etc" / "build.prop"
     merged_parts: list[str] = []
     merged_props: list[str] = []
@@ -199,16 +203,10 @@ def merge_oplus_my_partitions(work_dir: Path, stats: dict) -> list[str]:
         src = work_dir / my_name
         if not src.exists():
             continue
-        dst = sys_inner / my_name
+        dst = sys_root / my_name
+        if dst.is_symlink():
+            dst.unlink()
         n = copy_tree_merge(src, dst)
-        # Ensure /my_<name> -> /system/my_<name> symlink at root of system.img
-        root_link = sys_root / my_name
-        if root_link.exists() or root_link.is_symlink():
-            if root_link.is_dir() and not root_link.is_symlink():
-                shutil.rmtree(root_link)
-            else:
-                root_link.unlink()
-        os.symlink(f"/system/{my_name}", root_link)
 
         # Collect safe OPlus props from my_<name>/build.prop or my_<name>/etc/build.prop
         for cand in (src / "build.prop", src / "etc" / "build.prop"):
@@ -223,7 +221,7 @@ def merge_oplus_my_partitions(work_dir: Path, stats: dict) -> list[str]:
 
         shutil.rmtree(src)
         merged_parts.append(my_name)
-        log(f"  merged {my_name} -> system/system/{my_name} ({n} entries) + symlink /{my_name}")
+        log(f"  merged {my_name} -> system/{my_name} (/{my_name} real root dir, {n} entries)")
 
     if merged_props and prod_prop.exists():
         # Deduplicate keeping last value per key
@@ -565,12 +563,12 @@ def patch_selinux_genfscon_conflicts(work_dir: Path, repo_dir: Path, stats: dict
     plat_selinux = work_dir / "system" / "system" / "etc" / "selinux"
     if plat_selinux.exists():
         cil_candidates.extend(sorted(plat_selinux.glob("plat_sepolicy_genfs_*.cil")))
-    sys_root = work_dir / "system" / "system"
-    if sys_root.exists():
-        for my_dir in sorted(sys_root.glob("my_*")):
-            se_dir = my_dir / "etc" / "selinux"
-            if se_dir.exists():
-                cil_candidates.extend(sorted(se_dir.glob("*.cil")))
+    for my_root in (work_dir / "system", work_dir / "system" / "system"):
+        if my_root.exists():
+            for my_dir in sorted(my_root.glob("my_*")):
+                se_dir = my_dir / "etc" / "selinux"
+                if se_dir.exists():
+                    cil_candidates.extend(sorted(se_dir.glob("*.cil")))
 
     removed_entries: list[str] = []
     for cil in cil_candidates:
@@ -772,7 +770,7 @@ def sanitize_selinux_contexts_and_rc(work_dir: Path, repo_dir: Path, stats: dict
 
 
 def load_oplus_my_metadata(work_dir: Path, merged_parts: list[str]) -> tuple[dict[str, str], dict[str, str]]:
-    """Load UID/GID/mode/caps & SELinux contexts from all merged my_* configs keyed by system/<my_name>/<rel>."""
+    """Load UID/GID/mode/caps & SELinux contexts from all merged my_* configs keyed by <my_name>/<rel>."""
     cfg_dir = work_dir / "config"
     extra_fs: dict[str, str] = {}
     extra_fc: dict[str, str] = {}
@@ -783,11 +781,11 @@ def load_oplus_my_metadata(work_dir: Path, merged_parts: list[str]) -> tuple[dic
                 continue
             norm = parts[0].lstrip("/")
             if norm == my_name or norm == "":
-                extra_fs[f"system/{my_name}"] = parts[1]
+                extra_fs[my_name] = parts[1]
             elif norm.startswith(f"{my_name}/"):
-                extra_fs[f"system/{norm}"] = parts[1]
+                extra_fs[norm] = parts[1]
             else:
-                extra_fs[f"system/{my_name}/{norm}"] = parts[1]
+                extra_fs[f"{my_name}/{norm}"] = parts[1]
 
         for ln in load_lines(cfg_dir / f"{my_name}_file_contexts"):
             parts = ln.strip().split()
@@ -795,11 +793,11 @@ def load_oplus_my_metadata(work_dir: Path, merged_parts: list[str]) -> tuple[dic
                 continue
             norm = unescape_fc_path(parts[0]).lstrip("/")
             if norm == my_name or norm == "":
-                extra_fc[f"system/{my_name}"] = parts[-1]
+                extra_fc[my_name] = parts[-1]
             elif norm.startswith(f"{my_name}/"):
-                extra_fc[f"system/{norm}"] = parts[-1]
+                extra_fc[norm] = parts[-1]
             else:
-                extra_fc[f"system/{my_name}/{norm}"] = parts[-1]
+                extra_fc[f"{my_name}/{norm}"] = parts[-1]
     return extra_fs, extra_fc
 
 

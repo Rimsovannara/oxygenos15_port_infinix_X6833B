@@ -255,8 +255,12 @@ jobs:
             echo "::error::Repacked system.img has broken /system/bin/init SELinux context!"
             exit 1
           fi
-          if [ ! -L "$WORK_DIR/verify_sys/system/my_product" ]; then
-            echo "::error::Repacked system.img is missing /my_product -> /system/my_product symlink!"
+          if [ ! -d "$WORK_DIR/verify_sys/system/my_product" ] || [ -L "$WORK_DIR/verify_sys/system/my_product" ]; then
+            echo "::error::Repacked system.img must have /my_product as a real root directory (not symlink)!"
+            exit 1
+          fi
+          if [ ! -d "$WORK_DIR/verify_sys/system/my_bigball/overlay" ] || [ -L "$WORK_DIR/verify_sys/system/my_bigball" ]; then
+            echo "::error::Repacked system.img must have /my_bigball/overlay as a real root directory!"
             exit 1
           fi
           rm -rf "$WORK_DIR/verify_sys"
