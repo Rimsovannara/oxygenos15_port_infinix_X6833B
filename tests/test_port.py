@@ -86,6 +86,61 @@ class OxygenOS15PortTests(unittest.TestCase):
         self.assertEqual(len(stats["selinux_genfscon_conflicts_removed"]), 3)
         self.assertEqual(port.escape_fc_path("system/my_stock/priv-app/Foo.apk"), "system/my_stock/priv-app/Foo\\.apk")
 
+    def test_sanitize_selinux_contexts_and_rc(self) -> None:
+        plat = self.work / "system" / "system" / "etc" / "selinux" / "plat_sepolicy.cil"
+        plat.parent.mkdir(parents=True, exist_ok=True)
+        plat.write_text(
+            "(type exported_default_prop)\n"
+            "(type app_data_file)\n"
+            "(type system_file)\n"
+            "(type dumpstate)\n",
+            encoding="utf-8",
+        )
+        sext_dir = self.work / "system_ext" / "etc" / "selinux"
+        sext_dir.mkdir(parents=True, exist_ok=True)
+        (sext_dir / "system_ext_sepolicy.cil").write_text(
+            "(type opluscamera_app)\n"
+            "(type oplus_fingerprint_prop)\n",
+            encoding="utf-8",
+        )
+        pc = sext_dir / "system_ext_property_contexts"
+        pc.write_text(
+            "ro.vendor.dolby.model u:object_r:vendor_oplus_prop:s0\n"
+            "vendor.oplus.quit.atm u:object_r:vendor_engineer_prop:s0\n"
+            "gf.debug.dump_data u:object_r:oplus_fingerprint_prop:s0\n",
+            encoding="utf-8",
+        )
+        seapp = sext_dir / "system_ext_seapp_contexts"
+        seapp.write_text(
+            "user=_app seinfo=opluscamera_app name=com.oplus.camera domain=opluscamera_app type=opluscamera_app_data_file\n",
+            encoding="utf-8",
+        )
+        rc = self.work / "system_ext" / "etc" / "init" / "init.oplus.debug.rc"
+        rc.parent.mkdir(parents=True, exist_ok=True)
+        rc.write_text(
+            "service nativedump /system/system_ext/bin/autochmod.sh\n"
+            "    seclabel u:r:nativedump:s0\n"
+            "service dump_wm /system/system_ext/bin/autochmod.sh\n"
+            "    seclabel u:r:dumpstate:s0\n",
+            encoding="utf-8",
+        )
+        stats: dict = {}
+        defined = port.sanitize_selinux_contexts_and_rc(self.work, REPO_DIR, stats)
+        self.assertIn("oplus_fingerprint_prop", defined)
+        pc_txt = pc.read_text(encoding="utf-8")
+        self.assertNotIn("vendor_oplus_prop", pc_txt)
+        self.assertNotIn("vendor_engineer_prop", pc_txt)
+        self.assertIn("ro.vendor.dolby.model u:object_r:exported_default_prop:s0", pc_txt)
+        self.assertIn("gf.debug.dump_data u:object_r:oplus_fingerprint_prop:s0", pc_txt)
+        self.assertEqual(len(stats["selinux_property_contexts_remapped"]), 2)
+        seapp_txt = seapp.read_text(encoding="utf-8")
+        self.assertIn("domain=opluscamera_app type=app_data_file", seapp_txt)
+        self.assertEqual(len(stats["selinux_seapp_contexts_remapped"]), 1)
+        rc_txt = rc.read_text(encoding="utf-8")
+        self.assertIn("# [X6833B-port] removed undefined seclabel u:r:nativedump:s0", rc_txt)
+        self.assertIn("seclabel u:r:dumpstate:s0", rc_txt)
+        self.assertEqual(len(stats["rc_undefined_seclabels_removed"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

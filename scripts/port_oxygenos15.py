@@ -478,6 +478,9 @@ def install_x6833b_overlays(work_dir: Path, repo_dir: Path, build_tools_dir: Pat
 
 _ERE_SPECIAL = re.compile(r"([.\\+*?\[\]^$(){}|])")
 _GENFSCON_RX = re.compile(r'^\s*\(genfscon\s+(\S+)\s+"?([^\s"]+)"?\s+')
+_CIL_TYPE_RX = re.compile(r"\((?:type|typealias)\s+([^\s()]+)\)")
+_OBJ_CTX_RX = re.compile(r"u:object_r:([^:\s]+):s0")
+_SECLABEL_RX = re.compile(r"^(\s*)seclabel\s+u:r:([^:\s]+):s0\s*$")
 
 
 def escape_fc_path(path: str) -> str:
@@ -554,6 +557,184 @@ def patch_selinux_genfscon_conflicts(work_dir: Path, repo_dir: Path, stats: dict
     stats["selinux_genfscon_conflicts_removed"] = removed_entries
 
 
+def collect_defined_selinux_types(work_dir: Path, repo_dir: Path) -> set[str]:
+    """Collect all SELinux types & typealiases defined by donor CILs + X6833B stock vendor."""
+    donor_cils = [
+        work_dir / "system" / "system" / "etc" / "selinux" / "plat_sepolicy.cil",
+        work_dir / "system" / "system" / "etc" / "selinux" / "mapping" / "31.0.cil",
+        work_dir / "system" / "system" / "etc" / "selinux" / "mapping" / "31.0.compat.cil",
+        work_dir / "system_ext" / "etc" / "selinux" / "system_ext_sepolicy.cil",
+        work_dir / "system_ext" / "etc" / "selinux" / "mapping" / "31.0.cil",
+        work_dir / "system_ext" / "etc" / "selinux" / "mapping" / "31.0.compat.cil",
+        work_dir / "product" / "etc" / "selinux" / "product_sepolicy.cil",
+        work_dir / "product" / "etc" / "selinux" / "mapping" / "31.0.cil",
+        work_dir / "product" / "etc" / "selinux" / "mapping" / "31.0.compat.cil",
+    ]
+    present_cils = [p for p in donor_cils if p.exists()]
+    if not present_cils:
+        return set()
+
+    defined: set[str] = set()
+    for cil in present_cils:
+        txt = cil.read_text(encoding="utf-8", errors="replace")
+        defined.update(_CIL_TYPE_RX.findall(txt))
+
+    vendor_types_file = repo_dir / "config" / "x6833b_vendor_types.txt"
+    if vendor_types_file.exists():
+        for ln in load_lines(vendor_types_file):
+            s = ln.strip()
+            if s and not s.startswith("#"):
+                defined.add(s)
+    return defined
+
+
+def sanitize_selinux_contexts_and_rc(work_dir: Path, repo_dir: Path, stats: dict) -> set[str]:
+    """Remap orphan OPlus-vendor SELinux types in property/seapp/file contexts and init .rc files.
+
+    When OxygenOS 15 runs on X6833B's stock Android 12 vendor, vendor-only OPlus SELinux types
+    (e.g. vendor_oplus_prop, vendor_engineer_prop, opluscamera_app_data_file, nativedump,
+    oplus_fulldump) are not declared in vendor_sepolicy.cil. Leaving undefined types in
+    *_property_contexts causes second-stage init PropertyInit() to fail with avc: denied
+    { mac_admin } -> "Failed to initialize property area" at 3.8s!
+    """
+    defined = collect_defined_selinux_types(work_dir, repo_dir)
+    if not defined:
+        log("INFO: No donor CIL files found; skipping SELinux context sanitization")
+        return set()
+
+    se_dirs = [
+        work_dir / "system" / "system" / "etc" / "selinux",
+        work_dir / "system_ext" / "etc" / "selinux",
+        work_dir / "product" / "etc" / "selinux",
+    ]
+
+    prop_remapped: list[str] = []
+    seapp_remapped: list[str] = []
+    other_ctx_remapped: list[str] = []
+    rc_seclabels_removed: list[str] = []
+
+    for se_dir in se_dirs:
+        if not se_dir.exists():
+            continue
+
+        # 1. *_property_contexts: undefined u:object_r:<type>:s0 -> u:object_r:exported_default_prop:s0
+        for pc in sorted(se_dir.glob("*property_contexts*")):
+            if not pc.is_file():
+                continue
+            lines = load_lines(pc)
+            out: list[str] = []
+            changed = 0
+            for ln in lines:
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    out.append(ln)
+                    continue
+
+                def _fix_prop(m: re.Match[str]) -> str:
+                    nonlocal changed
+                    t = m.group(1)
+                    if t not in defined:
+                        changed += 1
+                        prop_remapped.append(f"{pc.relative_to(work_dir).as_posix()}:{t}")
+                        return "u:object_r:exported_default_prop:s0"
+                    return m.group(0)
+
+                out.append(_OBJ_CTX_RX.sub(_fix_prop, ln))
+            if changed:
+                write_lines(pc, out)
+                log(f"Remapped {changed} undefined property context(s) in {pc.relative_to(work_dir).as_posix()}")
+
+        # 2. *_seapp_contexts: undefined type=<t> -> type=app_data_file; domain=<d> -> domain=untrusted_app
+        for sc in sorted(se_dir.glob("*seapp_contexts*")):
+            if not sc.is_file():
+                continue
+            lines = load_lines(sc)
+            out = []
+            changed = 0
+            for ln in lines:
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    out.append(ln)
+                    continue
+
+                def _fix_seapp_type(m: re.Match[str]) -> str:
+                    nonlocal changed
+                    key, val = m.group(1), m.group(2)
+                    if val not in defined:
+                        changed += 1
+                        fallback = "app_data_file" if key == "type" else "untrusted_app"
+                        seapp_remapped.append(f"{sc.relative_to(work_dir).as_posix()}:{key}={val}->{fallback}")
+                        return f"{key}={fallback}"
+                    return m.group(0)
+
+                out.append(re.sub(r"\b(type|domain)=([^\s]+)", _fix_seapp_type, ln))
+            if changed:
+                write_lines(sc, out)
+                log(f"Remapped {changed} undefined seapp context(s) in {sc.relative_to(work_dir).as_posix()}")
+
+        # 3. *_file_contexts / *_service_contexts / *_hwservice_contexts defense-in-depth
+        for glob_pat, fallback_type in (
+            ("*file_contexts*", "system_file"),
+            ("*_service_contexts*", "default_android_service"),
+            ("*hwservice_contexts*", "default_android_hwservice"),
+        ):
+            for cf in sorted(se_dir.glob(glob_pat)):
+                if not cf.is_file():
+                    continue
+                lines = load_lines(cf)
+                out = []
+                changed = 0
+                for ln in lines:
+                    s = ln.strip()
+                    if not s or s.startswith("#"):
+                        out.append(ln)
+                        continue
+
+                    def _fix_obj(m: re.Match[str]) -> str:
+                        nonlocal changed
+                        t = m.group(1)
+                        if t not in defined:
+                            changed += 1
+                            other_ctx_remapped.append(f"{cf.relative_to(work_dir).as_posix()}:{t}->{fallback_type}")
+                            return f"u:object_r:{fallback_type}:s0"
+                        return m.group(0)
+
+                    out.append(_OBJ_CTX_RX.sub(_fix_obj, ln))
+                if changed:
+                    write_lines(cf, out)
+                    log(f"Remapped {changed} undefined context(s) in {cf.relative_to(work_dir).as_posix()}")
+
+    # 4. Init .rc files: comment out undefined seclabel u:r:<domain>:s0
+    for init_base in (
+        work_dir / "system" / "system" / "etc" / "init",
+        work_dir / "system_ext" / "etc" / "init",
+        work_dir / "product" / "etc" / "init",
+    ):
+        if not init_base.exists():
+            continue
+        for rc in sorted(init_base.rglob("*.rc")):
+            lines = load_lines(rc)
+            out = []
+            changed = 0
+            for ln in lines:
+                m = _SECLABEL_RX.match(ln)
+                if m and m.group(2) not in defined:
+                    changed += 1
+                    rc_seclabels_removed.append(f"{rc.relative_to(work_dir).as_posix()}:{m.group(2)}")
+                    out.append(f"{m.group(1)}# [X6833B-port] removed undefined seclabel u:r:{m.group(2)}:s0")
+                    continue
+                out.append(ln)
+            if changed:
+                write_lines(rc, out)
+                log(f"Removed {changed} undefined seclabel(s) in {rc.relative_to(work_dir).as_posix()}")
+
+    stats["selinux_property_contexts_remapped"] = prop_remapped
+    stats["selinux_seapp_contexts_remapped"] = seapp_remapped
+    stats["selinux_other_contexts_remapped"] = other_ctx_remapped
+    stats["rc_undefined_seclabels_removed"] = rc_seclabels_removed
+    return defined
+
+
 def load_oplus_my_metadata(work_dir: Path, merged_parts: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     """Load UID/GID/mode/caps & SELinux contexts from all merged my_* configs keyed by system/<my_name>/<rel>."""
     cfg_dir = work_dir / "config"
@@ -586,7 +767,13 @@ def load_oplus_my_metadata(work_dir: Path, merged_parts: list[str]) -> tuple[dic
     return extra_fs, extra_fc
 
 
-def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extra_fc: dict[str, str]) -> tuple[Path, Path]:
+def sync_erofs_configs(
+    work_dir: Path,
+    part: str,
+    extra_fs: dict[str, str],
+    extra_fc: dict[str, str],
+    defined_types: set[str] | None = None,
+) -> tuple[Path, Path]:
     cfg_dir = work_dir / "config"
     fs_cfg = cfg_dir / f"{part}_fs_config"
     fc_cfg = cfg_dir / f"{part}_file_contexts"
@@ -683,8 +870,13 @@ def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extr
         if fc_raw not in fc_unescaped:
             fc_pat = "/" + escape_fc_path(fc_raw.lstrip("/"))
             if fc_pat not in fc_exact:
-                if part == "system" and rel in extra_fc and is_valid_selinux_ctx(extra_fc[rel]):
-                    ctx = extra_fc[rel]
+                cand_ctx = extra_fc.get(rel, "") if part == "system" else ""
+                cand_valid = is_valid_selinux_ctx(cand_ctx)
+                if cand_valid and defined_types:
+                    m_ctx = _OBJ_CTX_RX.search(cand_ctx)
+                    cand_valid = bool(m_ctx and m_ctx.group(1) in defined_types)
+                if cand_valid:
+                    ctx = cand_ctx
                 elif part == "system" and "/" not in rel:
                     ctx = "u:object_r:rootfs:s0"
                 elif "/lib/" in f"/{rel}" or "/lib64/" in f"/{rel}" or rel.endswith(".so"):
@@ -726,6 +918,7 @@ def main() -> None:
     patch_props(args.work_dir, stats, performance_build=args.performance_build)
     patch_kernel510_init_shims(args.work_dir, args.repo_dir, stats)
     patch_selinux_genfscon_conflicts(args.work_dir, args.repo_dir, stats)
+    defined_types = sanitize_selinux_contexts_and_rc(args.work_dir, args.repo_dir, stats)
     patch_vintf_vndk31(args.work_dir, stats)
     patch_libutils_for_kernel510(args.work_dir, stats)
     patch_surfaceflinger_for_hwc23(args.work_dir, stats)
@@ -734,7 +927,7 @@ def main() -> None:
     extra_fs, extra_fc = load_oplus_my_metadata(args.work_dir, merged_my)
     for part in ("system", "product", "system_ext"):
         if (args.work_dir / part).exists():
-            sync_erofs_configs(args.work_dir, part, extra_fs, extra_fc)
+            sync_erofs_configs(args.work_dir, part, extra_fs, extra_fc, defined_types=defined_types)
 
     report_path = args.work_dir / "port_report.json"
     report_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
