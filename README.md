@@ -3,7 +3,7 @@
 Automated GitHub Actions porting pipeline that builds a clean **OxygenOS 15 Global (`CPH2605_15.0.0.2000(EX01)` / Android 15)** recovery-flashable dynamic-partition ROM for the **Infinix Note 30 (`X6833B`, MediaTek Helio G99 `MT6789`)**, ported from **OnePlus Nord N30 SE (`CPH2605`)** — a hardware-twin MediaTek device (`2×A76 @ 2.2 GHz + 6×A55 @ 2.0 GHz + Mali-G57 MC2 + 1080p IPS LCD + Side-mounted FP`).
 
 > **1-Click Single Flashable ZIP (SourceForge Global Mirrors):**
-> [Download from SourceForge (`OxygenOS-15/`)](https://sourceforge.net/projects/hyperos4-infinix-x6833b/files/OxygenOS-15/)
+> [Download from SourceForge (`OxygenOS-15/`)](https://sourceforge.net/projects/infinix-x6833b-roms/files/OxygenOS-15/)
 
 > **Status:** Automated CI build with full EROFS permission, SELinux context, OPlus `my_*` symlink, SHA-256, and super partition budget verification. Hardware testing on `X6833B` is recommended after backing up your data. Does **not** include root (preserves any existing KernelSU-Next / Magisk on `boot`).
 
@@ -34,7 +34,7 @@ Automated GitHub Actions porting pipeline that builds a clean **OxygenOS 15 Glob
 
 ## Flashing Instructions
 
-1. Download the single `.zip` from [SourceForge (`OxygenOS-15/`)](https://sourceforge.net/projects/hyperos4-infinix-x6833b/files/OxygenOS-15/) (or GitHub Releases).
+1. Download the single `.zip` from [SourceForge (`OxygenOS-15/`)](https://sourceforge.net/projects/infinix-x6833b-roms/files/OxygenOS-15/) (or GitHub Releases).
 2. Boot into **OrangeFox, TWRP, PBRP, or SHRP** recovery.
 3. Flash the ZIP directly.
 4. **First install / coming from another ROM:** go to **Wipe → Format Data** → type `yes`.
