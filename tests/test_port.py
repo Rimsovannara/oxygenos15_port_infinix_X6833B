@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 import sys
 
@@ -50,13 +51,19 @@ class OxygenOS15PortTests(unittest.TestCase):
         stats: dict = {}
         port.patch_props(self.work, stats, performance_build=True)
         port.patch_kernel510_init_shims(self.work, REPO_DIR, stats)
-        port.patch_vintf_vndk31(self.work, stats)
+        fake_apex = self.work / "com.android.vndk.v31.apex"
+        with zipfile.ZipFile(fake_apex, "w") as zf:
+            zf.writestr("apex_manifest.pb", b"manifest")
+            zf.writestr("apex_payload.img", b"payload")
+        port.patch_vintf_vndk31(self.work, fake_apex, stats)
         prod_txt = (self.work / "product" / "etc" / "build.prop").read_text(encoding="utf-8")
         self.assertIn("ro.hwui.use_vulkan=true", prod_txt)
         self.assertIn("debug.renderengine.blur_algorithm=kawase", prod_txt)
         self.assertIn("ro.debuggable=0", prod_txt)
         self.assertTrue((self.work / "system" / "system" / "etc" / "init" / "init.x6833b_oxygenos15.rc").exists())
         self.assertIn("<version>31</version>", (self.work / "system_ext" / "etc" / "vintf" / "manifest.xml").read_text())
+        self.assertTrue((self.work / "system_ext" / "apex" / "com.android.vndk.v31.apex").exists())
+        self.assertTrue(stats["vndk31_apex_injected"])
 
         rc_bytes = (REPO_DIR / "patches" / "init.x6833b_oxygenos15.rc").read_bytes()
         self.assertNotIn(b"\r\n", rc_bytes)

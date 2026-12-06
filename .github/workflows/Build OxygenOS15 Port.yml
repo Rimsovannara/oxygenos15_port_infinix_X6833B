@@ -99,6 +99,44 @@ jobs:
           chmod +x "$TOOLS_DIR/extract.erofs" "$TOOLS_DIR/mkfs.erofs"
           ls -lh "$TOOLS_DIR"
 
+      - name: Fetch verified VNDK 31 APEX (com.android.vndk.v31.apex) for X6833B Android 12 vendor
+        run: |
+          mkdir -p "$WORK_DIR/vndk_src"
+          BASE_URL="https://github.com/Rimsovannara/hyperos3_global_port_infinix_X6833B/releases/download/experimental-r3"
+          for part in 000 001 002; do
+            aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=5 \
+              -d "$WORK_DIR/vndk_src" \
+              -o "h3.zip.${part}" \
+              "${BASE_URL}/HyperOS3-Global-OS3.0.308.0.WNFMIXM-X6833B-Port-r3.zip.${part}"
+          done
+          cat "$WORK_DIR/vndk_src"/h3.zip.000 "$WORK_DIR/vndk_src"/h3.zip.001 "$WORK_DIR/vndk_src"/h3.zip.002 > "$WORK_DIR/vndk_src/h3.zip"
+          rm -f "$WORK_DIR/vndk_src"/h3.zip.00*
+          unzip -p "$WORK_DIR/vndk_src/h3.zip" images/system_ext.img.gz | pigz -d -c > "$WORK_DIR/vndk_src/system_ext.img"
+          rm -f "$WORK_DIR/vndk_src/h3.zip"
+          "$TOOLS_DIR/extract.erofs" -i "$WORK_DIR/vndk_src/system_ext.img" -o "$WORK_DIR/vndk_src/out" -x
+          APEX_SRC=$(find "$WORK_DIR/vndk_src/out" -name "com.android.vndk.v31.apex" | head -n 1)
+          if [ -z "$APEX_SRC" ] || [ ! -f "$APEX_SRC" ]; then
+            echo "::error::Failed to extract com.android.vndk.v31.apex!"
+            exit 1
+          fi
+          cp "$APEX_SRC" "$WORK_DIR/com.android.vndk.v31.apex"
+          # Verify uncompressed bootstrap APEX with both 32-bit and 64-bit VNDK 31 libraries
+          unzip -l "$WORK_DIR/com.android.vndk.v31.apex" | grep -q "apex_payload.img"
+          unzip -p "$WORK_DIR/com.android.vndk.v31.apex" apex_payload.img > "$WORK_DIR/vndk_src/payload.img"
+          if file "$WORK_DIR/vndk_src/payload.img" | grep -qi "ext[234]"; then
+            debugfs -R "ls -l etc" "$WORK_DIR/vndk_src/payload.img" | grep -E "llndk\.libraries\.31\.txt|vndksp\.libraries\.31\.txt"
+            debugfs -R "ls -l lib64" "$WORK_DIR/vndk_src/payload.img" | grep -q "libbase.so"
+            debugfs -R "ls -l lib" "$WORK_DIR/vndk_src/payload.img" | grep -q "libbase.so"
+          else
+            "$TOOLS_DIR/extract.erofs" -i "$WORK_DIR/vndk_src/payload.img" -o "$WORK_DIR/vndk_src/pout" -x
+            find "$WORK_DIR/vndk_src/pout" -maxdepth 3 | grep -E "llndk\.libraries\.31\.txt|vndksp\.libraries\.31\.txt"
+            find "$WORK_DIR/vndk_src/pout" -path "*/lib64/libbase.so" | grep -q .
+            find "$WORK_DIR/vndk_src/pout" -path "*/lib/libbase.so" | grep -q .
+          fi
+          rm -rf "$WORK_DIR/vndk_src"
+          ls -lh "$WORK_DIR/com.android.vndk.v31.apex"
+          sha256sum "$WORK_DIR/com.android.vndk.v31.apex"
+
       - name: Download donor OxygenOS 15 OTA ZIP (OnePlus Nord N30 SE CPH2605)
         run: |
           source config/x6833b.env
@@ -164,11 +202,16 @@ jobs:
             --work-dir "$WORK_DIR/extracted" \
             --repo-dir "${GITHUB_WORKSPACE}" \
             --build-tools-dir "$TOOLS_DIR/build-tools" \
+            --vndk31-apex "$WORK_DIR/com.android.vndk.v31.apex" \
             $EXTRA_ARGS
+          rm -f "$WORK_DIR/com.android.vndk.v31.apex"
           cat "$WORK_DIR/extracted/port_report.json"
+          echo "=== Verifying donor apexd VNDK bootstrap support ==="
+          strings "$WORK_DIR/extracted/system/system/bin/apexd" | grep -i "com.android.vndk" | head -n 10 || true
           for req in \
             "$WORK_DIR/extracted/product/overlay/X6833BFrameworkResOverlay.apk" \
-            "$WORK_DIR/extracted/system/system/etc/init/init.x6833b_oxygenos15.rc"; do
+            "$WORK_DIR/extracted/system/system/etc/init/init.x6833b_oxygenos15.rc" \
+            "$WORK_DIR/extracted/system_ext/apex/com.android.vndk.v31.apex"; do
             if [ ! -f "$req" ]; then
               echo "::error::Missing required ported asset: $req"
               exit 1
@@ -183,7 +226,7 @@ jobs:
             cd "$WORK_DIR/extracted"
             sha256sum system/system/build.prop system/system/etc/init/init.x6833b_oxygenos15.rc > "$WORK_DIR/system.sha256"
             sha256sum product/etc/build.prop product/overlay/X6833BFrameworkResOverlay.apk > "$WORK_DIR/product.sha256"
-            sha256sum system_ext/etc/build.prop > "$WORK_DIR/system_ext.sha256"
+            sha256sum system_ext/etc/build.prop system_ext/apex/com.android.vndk.v31.apex > "$WORK_DIR/system_ext.sha256"
           )
           COMP="${{ inputs.erofs_compression || 'lz4hc,9' }}"
           for part in system product system_ext; do

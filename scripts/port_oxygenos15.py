@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -406,7 +407,14 @@ def patch_kernel510_init_shims(work_dir: Path, repo_dir: Path, stats: dict) -> N
     stats["patched_init_rcs"] = patched_rcs
 
 
-def patch_vintf_vndk31(work_dir: Path, stats: dict) -> None:
+def patch_vintf_vndk31(work_dir: Path, vndk31_apex: Path | None, stats: dict) -> None:
+    """Register VNDK 31 in system_ext VINTF manifest and inject com.android.vndk.v31.apex if missing.
+
+    Stock X6833B (Android 12 vendor, ro.vndk.version=31) relies on /apex/com.android.vndk.v31 for
+    vendor shared libraries (libbase, libcrypto, libhidlbase, libcutils, libutils). OxygenOS 15
+    (CPH2605) does not bundle com.android.vndk.v31.apex in system_ext/apex/, which causes early-init
+    linkerconfig to fail and leaves /linkerconfig/ld.config.txt empty (breaking logd/vold/keymint).
+    """
     for rel in ("system_ext/etc/vintf/manifest.xml", "system/system/etc/vintf/manifest.xml"):
         manifest = work_dir / rel
         if manifest.exists():
@@ -416,7 +424,35 @@ def patch_vintf_vndk31(work_dir: Path, stats: dict) -> None:
                 manifest.write_text(txt.replace("</manifest>", block, 1), encoding="utf-8")
                 log(f"Added VNDK 31 to {rel}")
                 stats["vintf_vndk31_added"] = rel
-                return
+                break
+
+    existing_apex = (
+        (work_dir / "system_ext" / "apex" / "com.android.vndk.v31.apex").exists()
+        or (work_dir / "system" / "system" / "apex" / "com.android.vndk.v31.apex").exists()
+    )
+    if existing_apex:
+        stats["vndk31_apex_injected"] = "already_present"
+        return
+
+    if vndk31_apex is not None:
+        if not vndk31_apex.exists():
+            raise FileNotFoundError(f"Supplied --vndk31-apex not found: {vndk31_apex}")
+        with zipfile.ZipFile(vndk31_apex, "r") as zf:
+            names = set(zf.namelist())
+            if "apex_payload.img" not in names or "apex_manifest.pb" not in names:
+                raise RuntimeError(
+                    f"{vndk31_apex} is not an uncompressed bootstrap APEX (missing apex_payload.img / apex_manifest.pb)"
+                )
+        dst_dir = work_dir / "system_ext" / "apex"
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        dst = dst_dir / "com.android.vndk.v31.apex"
+        shutil.copy2(vndk31_apex, dst)
+        log(f"Injected {dst.name} ({dst.stat().st_size / 1048576:.1f} MiB) into system_ext/apex/")
+        stats["vndk31_apex_injected"] = True
+        stats["vndk31_apex_bytes"] = dst.stat().st_size
+    else:
+        log("WARN: com.android.vndk.v31.apex missing and no --vndk31-apex supplied!")
+        stats["vndk31_apex_injected"] = False
 
 
 def patch_libutils_for_kernel510(work_dir: Path, stats: dict) -> None:
@@ -907,6 +943,7 @@ def main() -> None:
     ap.add_argument("--work-dir", required=True, type=Path)
     ap.add_argument("--repo-dir", required=True, type=Path)
     ap.add_argument("--build-tools-dir", type=Path, default=None)
+    ap.add_argument("--vndk31-apex", type=Path, default=None)
     ap.add_argument("--skip-debloat", action="store_true")
     ap.add_argument("--performance-build", action="store_true")
     args = ap.parse_args()
@@ -919,7 +956,7 @@ def main() -> None:
     patch_kernel510_init_shims(args.work_dir, args.repo_dir, stats)
     patch_selinux_genfscon_conflicts(args.work_dir, args.repo_dir, stats)
     defined_types = sanitize_selinux_contexts_and_rc(args.work_dir, args.repo_dir, stats)
-    patch_vintf_vndk31(args.work_dir, stats)
+    patch_vintf_vndk31(args.work_dir, args.vndk31_apex, stats)
     patch_libutils_for_kernel510(args.work_dir, stats)
     patch_surfaceflinger_for_hwc23(args.work_dir, stats)
     install_x6833b_overlays(args.work_dir, args.repo_dir, args.build_tools_dir, stats)
