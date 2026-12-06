@@ -63,6 +63,29 @@ class OxygenOS15PortTests(unittest.TestCase):
         self.assertIn(b"write /sys/block/sda/queue/scheduler none", rc_bytes)
         self.assertNotIn(b"latch_unsignaled 1", rc_bytes)
 
+    def test_selinux_genfscon_dedup_and_fc_escape(self) -> None:
+        sext = self.work / "system_ext" / "etc" / "selinux" / "system_ext_sepolicy.cil"
+        sext.parent.mkdir(parents=True)
+        sext.write_text(
+            '(genfscon proc "/fg_info/fg_uids" (u object_r oplus_fg_uid_proc ((s0) (s0))))\n'
+            '(genfscon proc "/oplus_custom_node" (u object_r oplus_node ((s0) (s0))))\n',
+            encoding="utf-8",
+        )
+        plat = self.work / "system" / "system" / "etc" / "selinux" / "plat_sepolicy.cil"
+        plat.parent.mkdir(parents=True)
+        plat.write_text(
+            '(genfscon fuseblk "/" (u object_r fuseblk ((s0) (s0))))\n'
+            '(genfscon proc "/cpu/alignment" (u object_r proc_cpu_alignment ((s0) (s0))))\n',
+            encoding="utf-8",
+        )
+        stats: dict = {}
+        port.patch_selinux_genfscon_conflicts(self.work, REPO_DIR, stats)
+        self.assertNotIn("/fg_info/fg_uids", sext.read_text(encoding="utf-8"))
+        self.assertIn("/oplus_custom_node", sext.read_text(encoding="utf-8"))
+        self.assertEqual(plat.read_text(encoding="utf-8").strip(), "")
+        self.assertEqual(len(stats["selinux_genfscon_conflicts_removed"]), 3)
+        self.assertEqual(port.escape_fc_path("system/my_stock/priv-app/Foo.apk"), "system/my_stock/priv-app/Foo\\.apk")
+
 
 if __name__ == "__main__":
     unittest.main()

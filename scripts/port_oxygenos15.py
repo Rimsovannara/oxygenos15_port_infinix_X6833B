@@ -476,8 +476,82 @@ def install_x6833b_overlays(work_dir: Path, repo_dir: Path, build_tools_dir: Pat
     stats["x6833b_overlays"] = [apk.name]
 
 
+_ERE_SPECIAL = re.compile(r"([.\\+*?\[\]^$(){}|])")
+_GENFSCON_RX = re.compile(r'^\s*\(genfscon\s+(\S+)\s+"?([^\s"]+)"?\s+')
+
+
+def escape_fc_path(path: str) -> str:
+    """Escape only POSIX ERE metacharacters for file_contexts (never '-' or '/')."""
+    return _ERE_SPECIAL.sub(r"\\\1", path)
+
+
 def unescape_fc_path(pat: str) -> str:
     return re.sub(r"\\(.)", r"\1", pat)
+
+
+def is_valid_selinux_ctx(ctx: str) -> bool:
+    c = ctx.strip()
+    if not c or any(ch.isspace() for ch in c) or not c.startswith("u:object_r:"):
+        return False
+    low = c.lower()
+    return "unlabeled" not in low and "<<none>>" not in low
+
+
+def patch_selinux_genfscon_conflicts(work_dir: Path, repo_dir: Path, stats: dict) -> None:
+    """Remove genfscon rules from system/system_ext/product/my_* CILs that collide with X6833B's vendor_sepolicy.cil.
+
+    On X6833B (stock Android 12 vendor), init compiles platform + system_ext + product + vendor CILs
+    with /system/bin/secilc. Conflicting (genfscon <fs> <path> ...) rules (e.g. /proc/fg_info/fg_uids,
+    fuseblk /, /proc/cpu/alignment, /proc/sys/vm/watermark_*) abort secilc with exit 255 at 3.2s.
+    """
+    vendor_table = repo_dir / "config" / "x6833b_vendor_genfscon.txt"
+    if not vendor_table.exists():
+        log(f"WARN: {vendor_table} not found; skipping genfscon conflict cleanup")
+        return
+
+    vendor_keys: set[tuple[str, str]] = set()
+    for ln in load_lines(vendor_table):
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split(None, 1)
+        if len(parts) == 2:
+            vendor_keys.add((parts[0], parts[1]))
+
+    cil_candidates: list[Path] = [
+        work_dir / "system_ext" / "etc" / "selinux" / "system_ext_sepolicy.cil",
+        work_dir / "product" / "etc" / "selinux" / "product_sepolicy.cil",
+        work_dir / "system" / "system" / "etc" / "selinux" / "plat_sepolicy.cil",
+    ]
+    plat_selinux = work_dir / "system" / "system" / "etc" / "selinux"
+    if plat_selinux.exists():
+        cil_candidates.extend(sorted(plat_selinux.glob("plat_sepolicy_genfs_*.cil")))
+    sys_root = work_dir / "system" / "system"
+    if sys_root.exists():
+        for my_dir in sorted(sys_root.glob("my_*")):
+            se_dir = my_dir / "etc" / "selinux"
+            if se_dir.exists():
+                cil_candidates.extend(sorted(se_dir.glob("*.cil")))
+
+    removed_entries: list[str] = []
+    for cil in cil_candidates:
+        if not cil.exists():
+            continue
+        lines = load_lines(cil)
+        kept: list[str] = []
+        file_removed = 0
+        for ln in lines:
+            m = _GENFSCON_RX.match(ln)
+            if m and (m.group(1), m.group(2)) in vendor_keys:
+                removed_entries.append(f"{cil.relative_to(work_dir).as_posix()}:{m.group(1)}:{m.group(2)}")
+                file_removed += 1
+                continue
+            kept.append(ln)
+        if file_removed:
+            write_lines(cil, kept)
+            log(f"Stripped {file_removed} vendor-conflicting genfscon rule(s) from {cil.relative_to(work_dir).as_posix()}")
+
+    stats["selinux_genfscon_conflicts_removed"] = removed_entries
 
 
 def load_oplus_my_metadata(work_dir: Path, merged_parts: list[str]) -> tuple[dict[str, str], dict[str, str]]:
@@ -607,13 +681,13 @@ def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extr
 
         fc_raw = best_fc_fn(rel)
         if fc_raw not in fc_unescaped:
-            fc_pat = "/" + re.escape(fc_raw.lstrip("/"))
+            fc_pat = "/" + escape_fc_path(fc_raw.lstrip("/"))
             if fc_pat not in fc_exact:
-                if part == "system" and rel in extra_fc:
+                if part == "system" and rel in extra_fc and is_valid_selinux_ctx(extra_fc[rel]):
                     ctx = extra_fc[rel]
                 elif part == "system" and "/" not in rel:
                     ctx = "u:object_r:rootfs:s0"
-                elif "/lib/" in f"/{rel}" or "/lib64/" in f"/{rel}":
+                elif "/lib/" in f"/{rel}" or "/lib64/" in f"/{rel}" or rel.endswith(".so"):
                     ctx = "u:object_r:system_lib_file:s0"
                 else:
                     ctx = "u:object_r:system_file:s0"
@@ -651,6 +725,7 @@ def main() -> None:
     merged_my = merge_oplus_my_partitions(args.work_dir, stats)
     patch_props(args.work_dir, stats, performance_build=args.performance_build)
     patch_kernel510_init_shims(args.work_dir, args.repo_dir, stats)
+    patch_selinux_genfscon_conflicts(args.work_dir, args.repo_dir, stats)
     patch_vintf_vndk31(args.work_dir, stats)
     patch_libutils_for_kernel510(args.work_dir, stats)
     patch_surfaceflinger_for_hwc23(args.work_dir, stats)
