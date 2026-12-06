@@ -99,43 +99,25 @@ jobs:
           chmod +x "$TOOLS_DIR/extract.erofs" "$TOOLS_DIR/mkfs.erofs"
           ls -lh "$TOOLS_DIR"
 
-      - name: Fetch verified VNDK 31 APEX (com.android.vndk.v31.apex) for X6833B Android 12 vendor
+      - name: Extract VNDK 31 APEX from the Android 15 ARM64 reference image
         run: |
-          mkdir -p "$WORK_DIR/vndk_src"
-          BASE_URL="https://github.com/Rimsovannara/hyperos3_global_port_infinix_X6833B/releases/download/experimental-r3"
-          for part in 000 001 002; do
-            aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=5 \
-              -d "$WORK_DIR/vndk_src" \
-              -o "h3.zip.${part}" \
-              "${BASE_URL}/HyperOS3-Global-OS3.0.308.0.WNFMIXM-X6833B-Port-r3.zip.${part}"
+          VNDK_SRC="$WORK_DIR/vndk_src"
+          GSI_URL="https://dl.google.com/developers/android/vic/images/gsi/aosp_arm64-exp-AP3A.241005.015-12366759-3c0ee79d.zip"
+          GSI_SHA256="3c0ee79d0c08977e4e287501f8378d15cdfd763d0f5c65fcf704970150b15bd8"
+          APEX="$WORK_DIR/com.android.vndk.v31.apex"
+          mkdir -p "$VNDK_SRC"
+          aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=5 --retry-wait=5 \
+            -d "$VNDK_SRC" -o gsi.zip "$GSI_URL"
+          echo "${GSI_SHA256}  ${VNDK_SRC}/gsi.zip" | sha256sum --check -
+          unzip -p "$VNDK_SRC/gsi.zip" system.img > "$VNDK_SRC/system.img"
+          debugfs -R "dump /system/system_ext/apex/com.android.vndk.v31.apex $APEX" "$VNDK_SRC/system.img"
+          test -s "$APEX"
+          unzip -p "$APEX" apex_payload.img > "$VNDK_SRC/payload.img"
+          for path in etc/llndk.libraries.31.txt etc/vndksp.libraries.31.txt lib64/libbase.so lib/libbase.so; do
+            debugfs -R "stat /$path" "$VNDK_SRC/payload.img" | grep '^Inode:'
           done
-          cat "$WORK_DIR/vndk_src"/h3.zip.000 "$WORK_DIR/vndk_src"/h3.zip.001 "$WORK_DIR/vndk_src"/h3.zip.002 > "$WORK_DIR/vndk_src/h3.zip"
-          rm -f "$WORK_DIR/vndk_src"/h3.zip.00*
-          unzip -p "$WORK_DIR/vndk_src/h3.zip" images/system_ext.img.gz | pigz -d -c > "$WORK_DIR/vndk_src/system_ext.img"
-          rm -f "$WORK_DIR/vndk_src/h3.zip"
-          "$TOOLS_DIR/extract.erofs" -i "$WORK_DIR/vndk_src/system_ext.img" -o "$WORK_DIR/vndk_src/out" -x
-          APEX_SRC=$(find "$WORK_DIR/vndk_src/out" -name "com.android.vndk.v31.apex" | head -n 1)
-          if [ -z "$APEX_SRC" ] || [ ! -f "$APEX_SRC" ]; then
-            echo "::error::Failed to extract com.android.vndk.v31.apex!"
-            exit 1
-          fi
-          cp "$APEX_SRC" "$WORK_DIR/com.android.vndk.v31.apex"
-          # Verify uncompressed bootstrap APEX with both 32-bit and 64-bit VNDK 31 libraries
-          unzip -l "$WORK_DIR/com.android.vndk.v31.apex" | grep -q "apex_payload.img"
-          unzip -p "$WORK_DIR/com.android.vndk.v31.apex" apex_payload.img > "$WORK_DIR/vndk_src/payload.img"
-          if file "$WORK_DIR/vndk_src/payload.img" | grep -qi "ext[234]"; then
-            debugfs -R "ls -l etc" "$WORK_DIR/vndk_src/payload.img" | grep -E "llndk\.libraries\.31\.txt|vndksp\.libraries\.31\.txt"
-            debugfs -R "ls -l lib64" "$WORK_DIR/vndk_src/payload.img" | grep -q "libbase.so"
-            debugfs -R "ls -l lib" "$WORK_DIR/vndk_src/payload.img" | grep -q "libbase.so"
-          else
-            "$TOOLS_DIR/extract.erofs" -i "$WORK_DIR/vndk_src/payload.img" -o "$WORK_DIR/vndk_src/pout" -x
-            find "$WORK_DIR/vndk_src/pout" -maxdepth 3 | grep -E "llndk\.libraries\.31\.txt|vndksp\.libraries\.31\.txt"
-            find "$WORK_DIR/vndk_src/pout" -path "*/lib64/libbase.so" | grep -q .
-            find "$WORK_DIR/vndk_src/pout" -path "*/lib/libbase.so" | grep -q .
-          fi
-          rm -rf "$WORK_DIR/vndk_src"
-          ls -lh "$WORK_DIR/com.android.vndk.v31.apex"
-          sha256sum "$WORK_DIR/com.android.vndk.v31.apex"
+          rm -rf "$VNDK_SRC"
+          sha256sum "$APEX"
 
       - name: Download donor OxygenOS 15 OTA ZIP (OnePlus Nord N30 SE CPH2605)
         run: |
@@ -310,6 +292,18 @@ jobs:
           ls -lh "$OUT_DIR/$ZIP_NAME"
           (cd "$OUT_DIR" && sha256sum "$ZIP_NAME" > SHA256SUMS.txt && cat SHA256SUMS.txt)
           echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload test build artifact
+        if: ${{ inputs.publish_release == false }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ env.OUT_DIR }}/${{ env.ZIP_NAME }}
+            ${{ env.OUT_DIR }}/SHA256SUMS.txt
+            ${{ env.WORK_DIR }}/extracted/port_report.json
+          compression-level: 0
+          if-no-files-found: error
 
       - name: Upload single unsplit ZIP to SourceForge FRS
         if: ${{ inputs.publish_release != false }}

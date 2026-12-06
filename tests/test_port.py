@@ -2,6 +2,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 import sys
 
 REPO_DIR = Path(__file__).resolve().parents[1]
@@ -22,7 +23,12 @@ class OxygenOS15PortTests(unittest.TestCase):
         (self.work / "system" / "system" / "build.prop").write_text("ro.vendor.radio.5g=1\n", encoding="utf-8")
         (self.work / "product" / "etc" / "build.prop").write_text("ro.product.product.device=CPH2605\n", encoding="utf-8")
         (self.work / "system_ext" / "etc" / "build.prop").write_text("ro.product.system_ext.device=CPH2605\n", encoding="utf-8")
-        (self.work / "my_product" / "build.prop").write_text("ro.oplus.display.rc=1\nro.product.name=CPH2605\n", encoding="utf-8")
+        (self.work / "my_product" / "build.prop").write_text(
+            "ro.oplus.display.rc=1\nro.product.name=CPH2605\n"
+            "ro.vendor.mtk_protocol1_rat_config=N/Lf/Lt/W/G\nro.mediatek.platform=MT6833\n"
+            "ro.sf.lcd_density=480\ndebug.sf.latch_unsignaled=1\nro.oplus.audio.aidl_volume=true\n",
+            encoding="utf-8",
+        )
         (self.work / "my_product" / "etc" / "feature.xml").write_text("<f/>\n", encoding="utf-8")
         (self.work / "config" / "my_product_fs_config").write_text("/my_product/etc/feature.xml 0 0 0644\n", encoding="utf-8")
         (self.work / "config" / "my_product_file_contexts").write_text("/my_product/etc/feature\\.xml u:object_r:my_product_file:s0\n", encoding="utf-8")
@@ -43,28 +49,51 @@ class OxygenOS15PortTests(unittest.TestCase):
         prod_txt = (self.work / "product" / "etc" / "build.prop").read_text(encoding="utf-8")
         self.assertIn("ro.oplus.display.rc=1", prod_txt)
         self.assertNotIn("ro.product.name=CPH2605", prod_txt)
+        for bad in ("mtk_protocol1_rat_config", "ro.mediatek.platform", "aidl_volume", "latch_unsignaled"):
+            self.assertNotIn(bad, prod_txt)
+        my_txt = (self.work / "system" / "my_product" / "build.prop").read_text(encoding="utf-8")
+        live = [ln for ln in my_txt.splitlines() if ln and not ln.startswith("#")]
+        self.assertEqual(live, ["ro.oplus.display.rc=1"])
+        self.assertEqual(stats["my_build_prop_keys_neutralized"], 6)
 
         extra_fs, extra_fc = port.load_oplus_my_metadata(self.work, merged)
         self.assertEqual(extra_fs["my_product/etc/feature.xml"], "0 0 0644")
         self.assertEqual(extra_fc["my_product/etc/feature.xml"], "u:object_r:my_product_file:s0")
 
+    def test_vndk31_apex_sdk(self) -> None:
+        fake_apex = self.work / "com.android.vndk.v31.apex"
+        with zipfile.ZipFile(fake_apex, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"manifest")
+            zf.writestr("apex_manifest.pb", b"manifest")
+            zf.writestr("apex_payload.img", b"payload")
+        installed = self.work / "system_ext" / "apex" / fake_apex.name
+        stats: dict = {}
+        with patch.object(port.subprocess, "check_output") as badging:
+            badging.return_value = "package: name='com.android.vndk.v31'\nminSdkVersion:'36'\n"
+            with self.assertRaisesRegex(RuntimeError, "requires SDK 36"):
+                port.patch_vintf_vndk31(self.work, fake_apex, stats)
+            self.assertFalse(installed.exists())
+            badging.return_value = "package: name='com.android.vndk.v31'\nminSdkVersion:'35'\n"
+            port.patch_vintf_vndk31(self.work, fake_apex, stats)
+            self.assertTrue(installed.exists())
+            self.assertEqual(stats["vndk31_apex_min_sdk"], 35)
+            self.assertTrue(stats["vndk31_apex_injected"])
+            badging.return_value = "package: name='com.android.vndk.v31'\nminSdkVersion:'36'\n"
+            with self.assertRaisesRegex(RuntimeError, "requires SDK 36"):
+                port.patch_vintf_vndk31(self.work, None, stats)
+        manifest = self.work / "system_ext" / "etc" / "vintf" / "manifest.xml"
+        self.assertEqual(manifest.read_text(encoding="utf-8").count("<version>31</version>"), 1)
+
     def test_props_and_rc(self) -> None:
         stats: dict = {}
         port.patch_props(self.work, stats, performance_build=True)
         port.patch_kernel510_init_shims(self.work, REPO_DIR, stats)
-        fake_apex = self.work / "com.android.vndk.v31.apex"
-        with zipfile.ZipFile(fake_apex, "w") as zf:
-            zf.writestr("apex_manifest.pb", b"manifest")
-            zf.writestr("apex_payload.img", b"payload")
-        port.patch_vintf_vndk31(self.work, fake_apex, stats)
         prod_txt = (self.work / "product" / "etc" / "build.prop").read_text(encoding="utf-8")
         self.assertIn("ro.hwui.use_vulkan=true", prod_txt)
         self.assertIn("debug.renderengine.blur_algorithm=kawase", prod_txt)
         self.assertIn("ro.debuggable=0", prod_txt)
+        self.assertIn("ro.control_privapp_permissions=log", prod_txt)
         self.assertTrue((self.work / "system" / "system" / "etc" / "init" / "init.x6833b_oxygenos15.rc").exists())
-        self.assertIn("<version>31</version>", (self.work / "system_ext" / "etc" / "vintf" / "manifest.xml").read_text())
-        self.assertTrue((self.work / "system_ext" / "apex" / "com.android.vndk.v31.apex").exists())
-        self.assertTrue(stats["vndk31_apex_injected"])
 
         rc_bytes = (REPO_DIR / "patches" / "init.x6833b_oxygenos15.rc").read_bytes()
         self.assertNotIn(b"\r\n", rc_bytes)

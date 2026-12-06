@@ -44,6 +44,8 @@ OPLUS_MY_PARTS = (
     "my_preload",
     "my_company",
 )
+VNDK31_PACKAGE = "com.android.vndk.v31"
+OXYGENOS15_SDK = 35
 
 
 def log(msg: str) -> None:
@@ -170,6 +172,57 @@ def apply_debloat(work_dir: Path, debloat_file: Path, stats: dict) -> None:
     stats["debloat_freed_mib"] = round(bytes_freed / 1048576, 1)
 
 
+# Donor CPH2605 (MT6833 5G) keys that must NEVER override X6833B (MT6789 4G) stock vendor/odm values.
+# Verified live on r4: ro.vendor.mtk_protocol1_rat_config/ps1_rat=N/Lf/Lt/W/G (stock: Lf/Lt/W/G),
+# ro.mediatek.platform=MT6833, ro.vendor.build.fingerprint=OnePlus/CPH2605/..., aidl_volume=true.
+OPLUS_CONFLICT_PROP_PREFIXES = (
+    "ro.product.",
+    "ro.build.fingerprint",
+    "ro.build.product",
+    "ro.sf.lcd_density",
+    "ro.surface_flinger.",
+    "ro.hwui.",
+    "debug.sf.",
+    "debug.hwui.",
+    "debug.renderengine.",
+    "dalvik.vm.",
+    "ro.adb.secure",
+    "ro.debuggable",
+    "ro.vndk.",
+    "ro.zygote",
+    "ro.control_privapp_permissions",
+    "ro.vendor.",
+    "ro.odm.",
+    "ro.bootimage.",
+    "ro.mediatek.",
+    "persist.vendor.",
+    "vendor.",
+    "ro.telephony.",
+    "persist.radio.",
+    "ro.oplus.radio.",
+    "ro.oplus.audio.aidl_volume",
+    "persist.oplus.display.vrr",
+    "persist.sys.enable_mtk_scp_dump",
+)
+
+
+def sanitize_my_build_prop(prop_path: Path) -> int:
+    """Comment out donor keys in a merged /my_*/build.prop that conflict with X6833B vendor."""
+    lines = load_lines(prop_path)
+    changed = 0
+    out: list[str] = []
+    for ln in lines:
+        s = ln.strip()
+        if s and not s.startswith("#") and "=" in s and s.startswith(OPLUS_CONFLICT_PROP_PREFIXES):
+            out.append(f"# X6833B-disabled: {s}")
+            changed += 1
+        else:
+            out.append(ln)
+    if changed:
+        write_lines(prop_path, out)
+    return changed
+
+
 def merge_oplus_my_partitions(work_dir: Path, stats: dict) -> list[str]:
     """Merge OPlus my_* partitions directly into system/my_* (real root /my_* directories).
 
@@ -181,23 +234,9 @@ def merge_oplus_my_partitions(work_dir: Path, stats: dict) -> list[str]:
     prod_prop = work_dir / "product" / "etc" / "build.prop"
     merged_parts: list[str] = []
     merged_props: list[str] = []
+    sanitized_props = 0
 
-    skip_prop_prefixes = (
-        "ro.product.",
-        "ro.build.fingerprint",
-        "ro.build.product",
-        "ro.sf.lcd_density",
-        "ro.vendor.radio.5g",
-        "ro.surface_flinger.",
-        "ro.hwui.",
-        "debug.sf.",
-        "debug.hwui.",
-        "debug.renderengine.",
-        "dalvik.vm.",
-        "ro.adb.secure",
-        "ro.debuggable",
-        "ro.vndk.",
-    )
+    skip_prop_prefixes = OPLUS_CONFLICT_PROP_PREFIXES
 
     for my_name in OPLUS_MY_PARTS:
         src = work_dir / my_name
@@ -207,6 +246,10 @@ def merge_oplus_my_partitions(work_dir: Path, stats: dict) -> list[str]:
         if dst.is_symlink():
             dst.unlink()
         n = copy_tree_merge(src, dst)
+        # OPlus init may load /my_*/build.prop directly: neutralize donor CPH2605/MT6833 keys there too
+        for merged_prop in (dst / "build.prop", dst / "etc" / "build.prop"):
+            if merged_prop.exists():
+                sanitized_props += sanitize_my_build_prop(merged_prop)
 
         # Collect safe OPlus props from my_<name>/build.prop or my_<name>/etc/build.prop
         for cand in (src / "build.prop", src / "etc" / "build.prop"):
@@ -244,6 +287,7 @@ def merge_oplus_my_partitions(work_dir: Path, stats: dict) -> list[str]:
             log(f"  appended {len(to_add)} unique OPlus my_* props into product/etc/build.prop")
 
     stats["merged_my_partitions"] = merged_parts
+    stats["my_build_prop_keys_neutralized"] = sanitized_props
     return merged_parts
 
 
@@ -345,6 +389,8 @@ def patch_props(work_dir: Path, stats: dict, *, performance_build: bool = True) 
         "ro.product.product.device": "Infinix-X6833B",
         "ro.product.product.model": "Infinix NOTE 30",
         "ro.sf.lcd_density": "460",
+        # product/etc/build.prop is parsed AFTER /vendor/build.prop, so this beats stock 'enforce'
+        "ro.control_privapp_permissions": "log",
     }
     for k, v in sys_updates.items():
         if k.startswith((
@@ -405,7 +451,30 @@ def patch_kernel510_init_shims(work_dir: Path, repo_dir: Path, stats: dict) -> N
     stats["patched_init_rcs"] = patched_rcs
 
 
-def patch_vintf_vndk31(work_dir: Path, vndk31_apex: Path | None, stats: dict) -> None:
+def validate_vndk31_apex(apex: Path, build_tools_dir: Path | None) -> int:
+    with zipfile.ZipFile(apex) as archive:
+        required = {"AndroidManifest.xml", "apex_manifest.pb", "apex_payload.img"}
+        if not required.issubset(archive.namelist()):
+            raise RuntimeError(f"{apex} is not an uncompressed VNDK APEX")
+
+    aapt2_name = "aapt2.exe" if os.name == "nt" else "aapt2"
+    aapt2 = str(build_tools_dir / aapt2_name) if build_tools_dir else aapt2_name
+    badging = subprocess.check_output([aapt2, "dump", "badging", str(apex)], text=True, encoding="utf-8")
+    package = re.search(r"^package: name='([^']+)'", badging, re.MULTILINE)
+    if package is None or package[1] != VNDK31_PACKAGE:
+        raise RuntimeError(f"{apex} must contain package {VNDK31_PACKAGE}")
+    sdk = re.search(r"^(?:minSdkVersion|sdkVersion):'([0-9]+)'$", badging, re.MULTILINE)
+    if sdk is None:
+        raise RuntimeError(f"{apex} must declare a numeric minimum SDK")
+    min_sdk = int(sdk[1])
+    if min_sdk > OXYGENOS15_SDK:
+        raise RuntimeError(f"{apex} requires SDK {min_sdk}; OxygenOS 15 uses SDK {OXYGENOS15_SDK}")
+    return min_sdk
+
+
+def patch_vintf_vndk31(
+    work_dir: Path, vndk31_apex: Path | None, stats: dict, build_tools_dir: Path | None = None
+) -> None:
     """Register VNDK 31 in system_ext VINTF manifest and inject com.android.vndk.v31.apex if missing.
 
     Stock X6833B (Android 12 vendor, ro.vndk.version=31) relies on /apex/com.android.vndk.v31 for
@@ -424,30 +493,26 @@ def patch_vintf_vndk31(work_dir: Path, vndk31_apex: Path | None, stats: dict) ->
                 stats["vintf_vndk31_added"] = rel
                 break
 
-    existing_apex = (
-        (work_dir / "system_ext" / "apex" / "com.android.vndk.v31.apex").exists()
-        or (work_dir / "system" / "system" / "apex" / "com.android.vndk.v31.apex").exists()
-    )
-    if existing_apex:
+    destination = work_dir / "system_ext" / "apex" / f"{VNDK31_PACKAGE}.apex"
+    system_apex = work_dir / "system" / "system" / "apex" / destination.name
+    existing = [apex for apex in (destination, system_apex) if apex.exists()]
+    if len(existing) > 1:
+        raise RuntimeError(f"Multiple copies of {destination.name} in donor images")
+    if existing:
+        stats["vndk31_apex_min_sdk"] = validate_vndk31_apex(existing[0], build_tools_dir)
         stats["vndk31_apex_injected"] = "already_present"
         return
 
     if vndk31_apex is not None:
         if not vndk31_apex.exists():
             raise FileNotFoundError(f"Supplied --vndk31-apex not found: {vndk31_apex}")
-        with zipfile.ZipFile(vndk31_apex, "r") as zf:
-            names = set(zf.namelist())
-            if "apex_payload.img" not in names or "apex_manifest.pb" not in names:
-                raise RuntimeError(
-                    f"{vndk31_apex} is not an uncompressed bootstrap APEX (missing apex_payload.img / apex_manifest.pb)"
-                )
-        dst_dir = work_dir / "system_ext" / "apex"
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        dst = dst_dir / "com.android.vndk.v31.apex"
-        shutil.copy2(vndk31_apex, dst)
-        log(f"Injected {dst.name} ({dst.stat().st_size / 1048576:.1f} MiB) into system_ext/apex/")
+        min_sdk = validate_vndk31_apex(vndk31_apex, build_tools_dir)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(vndk31_apex, destination)
+        log(f"Injected {destination.name} (minimum SDK {min_sdk}) into system_ext/apex/")
         stats["vndk31_apex_injected"] = True
-        stats["vndk31_apex_bytes"] = dst.stat().st_size
+        stats["vndk31_apex_bytes"] = destination.stat().st_size
+        stats["vndk31_apex_min_sdk"] = min_sdk
     else:
         log("WARN: com.android.vndk.v31.apex missing and no --vndk31-apex supplied!")
         stats["vndk31_apex_injected"] = False
@@ -954,7 +1019,7 @@ def main() -> None:
     patch_kernel510_init_shims(args.work_dir, args.repo_dir, stats)
     patch_selinux_genfscon_conflicts(args.work_dir, args.repo_dir, stats)
     defined_types = sanitize_selinux_contexts_and_rc(args.work_dir, args.repo_dir, stats)
-    patch_vintf_vndk31(args.work_dir, args.vndk31_apex, stats)
+    patch_vintf_vndk31(args.work_dir, args.vndk31_apex, stats, args.build_tools_dir)
     patch_libutils_for_kernel510(args.work_dir, stats)
     patch_surfaceflinger_for_hwc23(args.work_dir, stats)
     install_x6833b_overlays(args.work_dir, args.repo_dir, args.build_tools_dir, stats)
