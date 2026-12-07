@@ -65,6 +65,11 @@ on post-fs
 
 on post-fs-data
     write /dev/kmsg "OXYGENOS15_X6833B: post-fs-data reached"
+    # OrangeFox/TWRP Format Data can leave an empty unlabeled /data/media/0 dir behind,
+    # causing OxygenOS 15 vold fscrypt_prepare_user_storage(CE) to fail with EACCES and
+    # trigger RecoverySystem.rebootPromptAndWipeUserData. Relabel it and remove if empty.
+    restorecon /data/media/0
+    rmdir /data/media/0
     setprop persist.sys.usb.config mtp,adb
     setprop sys.usb.config mtp,adb
     start adbd

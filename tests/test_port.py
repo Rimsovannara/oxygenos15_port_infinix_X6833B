@@ -98,6 +98,8 @@ class OxygenOS15PortTests(unittest.TestCase):
         rc_bytes = (REPO_DIR / "patches" / "init.x6833b_oxygenos15.rc").read_bytes()
         self.assertNotIn(b"\r\n", rc_bytes)
         self.assertIn(b"write /sys/block/sda/queue/scheduler none", rc_bytes)
+        self.assertIn(b"restorecon /data/media/0", rc_bytes)
+        self.assertIn(b"rmdir /data/media/0", rc_bytes)
         self.assertNotIn(b"latch_unsignaled 1", rc_bytes)
 
     def test_selinux_genfscon_dedup_and_fc_escape(self) -> None:
