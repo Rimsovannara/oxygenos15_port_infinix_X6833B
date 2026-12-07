@@ -5,11 +5,20 @@
     <integer name="config_screenBrightnessSettingMinimum">1</integer>
     <integer name="config_screenBrightnessDim">5</integer>
     <integer name="config_screenBrightnessSettingDefault">102</integer>
-    <integer name="config_brightness_ramp_rate_fast">180</integer>
+    <integer name="config_brightness_ramp_rate_fast">255</integer>
     <integer name="config_brightness_ramp_rate_slow">60</integer>
 
-    <!-- Disable OLED Always-On Display on X6833B IPS LCD -->
+    <!-- Disable OLED Always-On Display & instant Power button response on X6833B IPS LCD -->
     <bool name="config_dozeAlwaysOnDisplayAvailable">false</bool>
+    <bool name="config_dozeAfterScreenOffByDefault">false</bool>
+    <bool name="config_animateScreenLights">false</bool>
+    <bool name="config_powerDecoupleInteractiveModeFromDisplay">false</bool>
+    <bool name="config_supportLongPressPowerWhenNonInteractive">false</bool>
+    <integer name="config_shortPressOnPowerBehavior">1</integer>
+    <integer name="config_longPressOnPowerBehavior">1</integer>
+    <integer name="config_doublePressOnPowerBehavior">0</integer>
+    <integer name="config_triplePressOnPowerBehavior">0</integer>
+    <integer name="config_veryLongPressOnPowerBehavior">0</integer>
 
     <!-- Stock Infinix Note 30 (X6833B) LCD brightness range -->
     <item name="config_screenBrightnessSettingDefaultFloat" format="float" type="dimen">0.4</item>

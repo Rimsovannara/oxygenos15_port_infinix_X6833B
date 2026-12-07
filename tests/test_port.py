@@ -212,6 +212,14 @@ class OxygenOS15PortTests(unittest.TestCase):
         self.assertIn("const/high16 v2, -0x1000000", patched_li)
         self.assertIn("invoke-interface {v0, v1, v2, p2}, Lcom/android/server/lights/ILightsServiceExt;->onSetLight(III)V", patched_li)
 
+    def test_power_button_and_lcd_overlay_config(self) -> None:
+        cfg = (REPO_DIR / "overlays" / "X6833BFrameworkResOverlay" / "res" / "values" / "config.xml").read_text(encoding="utf-8")
+        self.assertIn('<bool name="config_animateScreenLights">false</bool>', cfg)
+        self.assertIn('<bool name="config_dozeAfterScreenOffByDefault">false</bool>', cfg)
+        self.assertIn('<bool name="config_supportLongPressPowerWhenNonInteractive">false</bool>', cfg)
+        self.assertIn('<integer name="config_longPressOnPowerBehavior">1</integer>', cfg)
+        self.assertIn('<integer name="config_doublePressOnPowerBehavior">0</integer>', cfg)
+
 
 if __name__ == "__main__":
     unittest.main()
