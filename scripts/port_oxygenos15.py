@@ -533,6 +533,34 @@ def patch_libutils_for_kernel510(work_dir: Path, stats: dict) -> None:
     stats["libutils_patched"] = patched
 
 
+def patch_services_for_backlight(
+    work_dir: Path,
+    stats: dict,
+    *,
+    apktool_jar: Path | None = None,
+    build_tools_dir: Path | None = None,
+) -> None:
+    """Patch OxygenOS 15 services.jar so X6833B IPS LCD backlight uses MediaTek Lights HAL."""
+    services_jar = work_dir / "system" / "system" / "framework" / "services.jar"
+    if not services_jar.is_file():
+        log("WARN: system/system/framework/services.jar not found; skipping backlight patch")
+        stats["services_backlight_patched"] = None
+        return
+    import patch_services_backlight
+
+    res = patch_services_backlight.patch_services_jar(
+        services_jar,
+        apktool_jar=apktool_jar,
+        build_tools_dir=build_tools_dir,
+        cleanup_oat_and_fsv=True,
+    )
+    stats["services_backlight_patched"] = res
+    log(
+        f"Patched services.jar backlight ({res['dex_patched']}, aligned={res['aligned']}, "
+        f"removed {len(res['removed_stale_artifacts'])} stale oat/fsv_meta files)"
+    )
+
+
 def patch_surfaceflinger_for_hwc23(work_dir: Path, stats: dict) -> None:
     candidates = [
         work_dir / "system" / "system" / "lib64" / "libsurfaceflinger.so",
@@ -1006,6 +1034,7 @@ def main() -> None:
     ap.add_argument("--work-dir", required=True, type=Path)
     ap.add_argument("--repo-dir", required=True, type=Path)
     ap.add_argument("--build-tools-dir", type=Path, default=None)
+    ap.add_argument("--apktool-jar", type=Path, default=None)
     ap.add_argument("--vndk31-apex", type=Path, default=None)
     ap.add_argument("--skip-debloat", action="store_true")
     ap.add_argument("--performance-build", action="store_true")
@@ -1022,6 +1051,12 @@ def main() -> None:
     patch_vintf_vndk31(args.work_dir, args.vndk31_apex, stats, args.build_tools_dir)
     patch_libutils_for_kernel510(args.work_dir, stats)
     patch_surfaceflinger_for_hwc23(args.work_dir, stats)
+    patch_services_for_backlight(
+        args.work_dir,
+        stats,
+        apktool_jar=args.apktool_jar,
+        build_tools_dir=args.build_tools_dir,
+    )
     install_x6833b_overlays(args.work_dir, args.repo_dir, args.build_tools_dir, stats)
 
     extra_fs, extra_fc = load_oplus_my_metadata(args.work_dir, merged_my)

@@ -97,6 +97,10 @@ jobs:
           find "$TOOLS_DIR/erofs" -type f -name 'extract.erofs' -exec cp {} "$TOOLS_DIR/extract.erofs" \;
           find "$TOOLS_DIR/erofs" -type f -name 'mkfs.erofs' -exec cp {} "$TOOLS_DIR/mkfs.erofs" \;
           chmod +x "$TOOLS_DIR/extract.erofs" "$TOOLS_DIR/mkfs.erofs"
+
+          curl -fsSL "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar" -o "$TOOLS_DIR/apktool.jar"
+          test -s "$TOOLS_DIR/apktool.jar"
+          java -version
           ls -lh "$TOOLS_DIR"
 
       - name: Extract VNDK 31 APEX from the Android 15 ARM64 reference image
@@ -184,6 +188,7 @@ jobs:
             --work-dir "$WORK_DIR/extracted" \
             --repo-dir "${GITHUB_WORKSPACE}" \
             --build-tools-dir "$TOOLS_DIR/build-tools" \
+            --apktool-jar "$TOOLS_DIR/apktool.jar" \
             --vndk31-apex "$WORK_DIR/com.android.vndk.v31.apex" \
             $EXTRA_ARGS
           rm -f "$WORK_DIR/com.android.vndk.v31.apex"
@@ -206,7 +211,7 @@ jobs:
           mkdir -p "$WORK_DIR/repacked"
           (
             cd "$WORK_DIR/extracted"
-            sha256sum system/system/build.prop system/system/etc/init/init.x6833b_oxygenos15.rc > "$WORK_DIR/system.sha256"
+            sha256sum system/system/build.prop system/system/etc/init/init.x6833b_oxygenos15.rc system/system/framework/services.jar > "$WORK_DIR/system.sha256"
             sha256sum product/etc/build.prop product/overlay/X6833BFrameworkResOverlay.apk > "$WORK_DIR/product.sha256"
             sha256sum system_ext/etc/build.prop system_ext/apex/com.android.vndk.v31.apex > "$WORK_DIR/system_ext.sha256"
           )
@@ -243,6 +248,10 @@ jobs:
           fi
           if [ ! -d "$WORK_DIR/verify_sys/system/my_bigball/overlay" ] || [ -L "$WORK_DIR/verify_sys/system/my_bigball" ]; then
             echo "::error::Repacked system.img must have /my_bigball/overlay as a real root directory!"
+            exit 1
+          fi
+          if [ -e "$WORK_DIR/verify_sys/system/system/framework/oat/arm64/services.odex" ] || [ -e "$WORK_DIR/verify_sys/system/system/framework/services.jar.fsv_meta" ]; then
+            echo "::error::Stale services.odex or services.jar.fsv_meta remained after services.jar backlight patch!"
             exit 1
           fi
           rm -rf "$WORK_DIR/verify_sys"

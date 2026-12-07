@@ -180,6 +180,38 @@ class OxygenOS15PortTests(unittest.TestCase):
         self.assertIn("seclabel u:r:dumpstate:s0", rc_txt)
         self.assertEqual(len(stats["rc_undefined_seclabels_removed"]), 1)
 
+    def test_services_backlight_smali_patches(self) -> None:
+        import patch_services_backlight as psb
+
+        sample_ld = (
+            ".method private loadDisplayDeviceConfig()V\n"
+            "    .locals 7\n"
+            "    iget-object v1, p0, Lcom/android/server/display/LocalDisplayAdapter$LocalDisplayDevice;->mBacklightAdapter:Lcom/android/server/display/LocalDisplayAdapter$BacklightAdapter;\n"
+            "    const/4 v2, 0x1\n"
+            "    invoke-virtual {v1, v2}, Lcom/android/server/display/LocalDisplayAdapter$BacklightAdapter;->setForceSurfaceControl(Z)V\n"
+            "    return-void\n"
+            ".end method\n"
+        )
+        patched_ld = psb.patch_local_display_device_smali(sample_ld)
+        self.assertIn("const/4 v2, 0x0", patched_ld)
+        self.assertNotIn("const/4 v2, 0x1", patched_ld)
+
+        sample_li = (
+            ".method public setBrightness(FI)V\n"
+            "    .locals 3\n"
+            "    iget-object v1, p0, Lcom/android/server/lights/LightsService$LightImpl;->mHwLight:Landroid/hardware/light/HwLight;\n"
+            "    iget v1, v1, Landroid/hardware/light/HwLight;->id:I\n"
+            "    float-to-int v2, p1\n"
+            "    invoke-interface {v0, v1, v2, p2}, Lcom/android/server/lights/ILightsServiceExt;->onSetLight(III)V\n"
+            "    return-void\n"
+            ".end method\n"
+        )
+        patched_li = psb.patch_light_impl_smali(sample_li)
+        self.assertIn(".locals 5", patched_li)
+        self.assertIn("const v2, 0x43ff0000", patched_li)
+        self.assertIn("const/high16 v2, -0x1000000", patched_li)
+        self.assertIn("invoke-interface {v0, v1, v2, p2}, Lcom/android/server/lights/ILightsServiceExt;->onSetLight(III)V", patched_li)
+
 
 if __name__ == "__main__":
     unittest.main()
