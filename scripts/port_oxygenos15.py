@@ -29,6 +29,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from patch_inputflinger_saupwk import patch_inputflinger_ex
 from patch_libutils_epoll import patch_libutils
 from patch_surfaceflinger_hwc import patch_surfaceflinger
 
@@ -561,6 +562,51 @@ def patch_services_for_backlight(
     )
 
 
+def patch_inputflinger_for_power_button(work_dir: Path, stats: dict) -> None:
+    """Patch lib_inputflingerEx.so so physical Power button presses never block InputReader for 5-15s."""
+    lib_path = work_dir / "system_ext" / "lib64" / "lib_inputflingerEx.so"
+    if not lib_path.is_file():
+        log("WARN: system_ext/lib64/lib_inputflingerEx.so not found; skipping saupwk patch")
+        stats["inputflinger_saupwk_patched"] = None
+        return
+    patched = patch_inputflinger_ex(lib_path)
+    stats["inputflinger_saupwk_patched"] = patched
+    log(f"Patched system_ext/lib64/lib_inputflingerEx.so (eliminates 5-15s Power button hang): {patched}")
+
+
+def merge_my_product_overlay(work_dir: Path, stats: dict) -> int:
+    """Merge my_product/product_overlay/* into product/ so OplusCamera shared libraries register cleanly.
+
+    On OxygenOS 15, /my_product/product_overlay/ holds com.oplus.camera.unit.sdk*.jar and
+    etc/permissions/com.oplus.camera.unit.sdk_product.xml (expecting /product/framework/*.jar).
+    Without merging it into /product/, com.oplus.camera crashes with NoClassDefFoundError on launch.
+    """
+    candidates = [
+        work_dir / "system" / "my_product" / "product_overlay",
+        work_dir / "my_product" / "product_overlay",
+    ]
+    src = next((p for p in candidates if p.is_dir()), None)
+    if src is None:
+        stats["my_product_overlay_merged"] = 0
+        return 0
+    dst = work_dir / "product"
+    count = copy_tree_merge(src, dst)
+    fixed_xmls: list[str] = []
+    perm_dir = dst / "etc" / "permissions"
+    if perm_dir.is_dir():
+        for xml_file in sorted(perm_dir.glob("*.xml")):
+            raw = xml_file.read_text(encoding="utf-8", errors="replace")
+            fixed = re.sub(r"<\?\s+xml\b", "<?xml", raw, count=1)
+            if fixed != raw:
+                xml_file.write_text(fixed, encoding="utf-8")
+                fixed_xmls.append(xml_file.name)
+    stats["my_product_overlay_merged"] = count
+    if fixed_xmls:
+        stats["my_product_overlay_xml_fixed"] = fixed_xmls
+    log(f"Merged my_product/product_overlay -> product/ ({count} entries, xml_fixed={fixed_xmls})")
+    return count
+
+
 def patch_surfaceflinger_for_hwc23(work_dir: Path, stats: dict) -> None:
     candidates = [
         work_dir / "system" / "system" / "lib64" / "libsurfaceflinger.so",
@@ -1044,6 +1090,7 @@ def main() -> None:
     if not args.skip_debloat:
         apply_debloat(args.work_dir, args.repo_dir / "config" / "debloat.txt", stats)
     merged_my = merge_oplus_my_partitions(args.work_dir, stats)
+    merge_my_product_overlay(args.work_dir, stats)
     patch_props(args.work_dir, stats, performance_build=args.performance_build)
     patch_kernel510_init_shims(args.work_dir, args.repo_dir, stats)
     patch_selinux_genfscon_conflicts(args.work_dir, args.repo_dir, stats)
@@ -1051,6 +1098,7 @@ def main() -> None:
     patch_vintf_vndk31(args.work_dir, args.vndk31_apex, stats, args.build_tools_dir)
     patch_libutils_for_kernel510(args.work_dir, stats)
     patch_surfaceflinger_for_hwc23(args.work_dir, stats)
+    patch_inputflinger_for_power_button(args.work_dir, stats)
     patch_services_for_backlight(
         args.work_dir,
         stats,

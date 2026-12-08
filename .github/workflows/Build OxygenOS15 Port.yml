@@ -212,8 +212,8 @@ jobs:
           (
             cd "$WORK_DIR/extracted"
             sha256sum system/system/build.prop system/system/etc/init/init.x6833b_oxygenos15.rc system/system/framework/services.jar > "$WORK_DIR/system.sha256"
-            sha256sum product/etc/build.prop product/overlay/X6833BFrameworkResOverlay.apk > "$WORK_DIR/product.sha256"
-            sha256sum system_ext/etc/build.prop system_ext/apex/com.android.vndk.v31.apex > "$WORK_DIR/system_ext.sha256"
+            sha256sum product/etc/build.prop product/overlay/X6833BFrameworkResOverlay.apk product/etc/permissions/com.oplus.camera.unit.sdk_product.xml product/framework/com.oplus.camera.unit.sdk.jar > "$WORK_DIR/product.sha256"
+            sha256sum system_ext/etc/build.prop system_ext/apex/com.android.vndk.v31.apex system_ext/lib64/lib_inputflingerEx.so > "$WORK_DIR/system_ext.sha256"
           )
           COMP="${{ inputs.erofs_compression || 'lz4hc,9' }}"
           for part in system product system_ext; do
@@ -390,6 +390,6 @@ jobs:
           } > "$NOTES_FILE"
 
           gh release create "$TAG" "$ASSETS_DIR"/* \
-            --prerelease \
+            --latest \
             --title "OxygenOS 15 Global (CPH2605 / A15) Port for Infinix Note 30 (X6833B) — r${GITHUB_RUN_NUMBER}" \
             --notes-file "$NOTES_FILE"

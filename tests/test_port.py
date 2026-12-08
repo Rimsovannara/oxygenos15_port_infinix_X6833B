@@ -220,6 +220,64 @@ class OxygenOS15PortTests(unittest.TestCase):
         self.assertIn('<integer name="config_longPressOnPowerBehavior">1</integer>', cfg)
         self.assertIn('<integer name="config_doublePressOnPowerBehavior">0</integer>', cfg)
 
+    def test_merge_my_product_overlay_and_xml_fix(self) -> None:
+        ovl_perm = self.work / "system" / "my_product" / "product_overlay" / "etc" / "permissions"
+        ovl_fw = self.work / "system" / "my_product" / "product_overlay" / "framework"
+        ovl_perm.mkdir(parents=True)
+        ovl_fw.mkdir(parents=True)
+        (ovl_perm / "com.oplus.camera.unit.sdk_product.xml").write_text(
+            '<? xml version = "1.0" encoding = "utf-8" ?>\n<permissions><library name="com.oplus.camera.unit.sdk" file="/product/framework/com.oplus.camera.unit.sdk.jar"/></permissions>\n',
+            encoding="utf-8",
+        )
+        (ovl_fw / "com.oplus.camera.unit.sdk.jar").write_bytes(b"PK\x03\x04FAKEJAR")
+        stats: dict = {}
+        cnt = port.merge_my_product_overlay(self.work, stats)
+        self.assertGreaterEqual(cnt, 2)
+        dst_xml = self.work / "product" / "etc" / "permissions" / "com.oplus.camera.unit.sdk_product.xml"
+        dst_jar = self.work / "product" / "framework" / "com.oplus.camera.unit.sdk.jar"
+        self.assertTrue(dst_xml.is_file())
+        self.assertTrue(dst_jar.is_file())
+        self.assertTrue(dst_xml.read_text(encoding="utf-8").startswith("<?xml "))
+        self.assertEqual(stats["my_product_overlay_xml_fixed"], ["com.oplus.camera.unit.sdk_product.xml"])
+
+    def test_patch_inputflinger_saupwk_synthetic_elf(self) -> None:
+        import struct
+        import patch_inputflinger_saupwk as pis
+
+        # Build minimal valid AArch64 ELF64 with PT_LOAD, .shstrtab, .dynstr, .dynsym, and two funcs
+        buf = bytearray(0x2000)
+        # ELF header: magic, 64-bit, LE, ver 1, EM_AARCH64=183, phoff=0x40, shoff=0x1000
+        buf[0:16] = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+        struct.pack_into("<HHIQQQIHHHHHH", buf, 16, 3, 183, 1, 0, 0x40, 0x1000, 0, 64, 56, 1, 64, 4, 1)
+        # PT_LOAD mapping vaddr 0..0x2000 -> file 0..0x2000
+        struct.pack_into("<IIQQQQQQ", buf, 0x40, 1, 5, 0, 0, 0, 0x2000, 0x2000, 0x1000)
+        # Function prologues at 0x200 & 0x220
+        struct.pack_into("<I", buf, 0x200, 0xD101C3FF)
+        struct.pack_into("<I", buf, 0x220, 0xA9BB7BFD)
+        shstr = b"\x00.shstrtab\x00.dynstr\x00.dynsym\x00"
+        buf[0x400 : 0x400 + len(shstr)] = shstr
+        dynstr = b"\x00_ZN7android16saupwkProcessKeyEib\x00_ZN7android12saupwkIMInitEv\x00"
+        buf[0x500 : 0x500 + len(dynstr)] = dynstr
+        # .dynsym at 0x600: null + 2 STT_FUNC entries (st_info=0x12)
+        off1 = dynstr.index(b"_ZN7android16saupwkProcessKeyEib")
+        off2 = dynstr.index(b"_ZN7android12saupwkIMInitEv")
+        struct.pack_into("<IBBHQQ", buf, 0x600 + 24, off1, 0x12, 0, 1, 0x200, 0x10)
+        struct.pack_into("<IBBHQQ", buf, 0x600 + 48, off2, 0x12, 0, 1, 0x220, 0x10)
+        # Section headers at 0x1000: 0=NULL, 1=.shstrtab, 2=.dynstr, 3=.dynsym (sh_link=2)
+        struct.pack_into("<IIQQQQIIQQ", buf, 0x1000 + 64, 1, 3, 0, 0, 0x400, len(shstr), 0, 0, 1, 0)
+        struct.pack_into("<IIQQQQIIQQ", buf, 0x1000 + 128, 11, 3, 0, 0, 0x500, len(dynstr), 0, 0, 1, 0)
+        struct.pack_into("<IIQQQQIIQQ", buf, 0x1000 + 192, 19, 11, 0, 0, 0x600, 72, 2, 0, 8, 24)
+
+        lib = self.work / "lib_inputflingerEx.so"
+        lib.write_bytes(bytes(buf))
+        patched = pis.patch_inputflinger_ex(lib)
+        self.assertEqual(len(patched), 2)
+        out = lib.read_bytes()
+        self.assertEqual(struct.unpack_from("<I", out, 0x200)[0], pis.AARCH64_RET)
+        self.assertEqual(struct.unpack_from("<I", out, 0x220)[0], pis.AARCH64_RET)
+        # Idempotent on second run
+        self.assertEqual(pis.patch_inputflinger_ex(lib), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,8 @@ on init
     setprop ro.adb.secure 0
     setprop ro.control_privapp_permissions log
     setprop persist.logd.size 4M
+    setprop persist.sys.saupwk_en 0
+    setprop persist.sys.saupwk_test 1
 
     # Disable MTK sf.cpupolicy so SurfaceFlinger can use Cortex-A76 BIG cores
     setprop vendor.debug.sf.cpupolicy 0
